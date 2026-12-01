@@ -6,8 +6,20 @@ umask 077
 cd "$(dirname "$0")"
 cli=(colab --config "$D/sessions.json")
 "${cli[@]}" status -s "$S" >/dev/null
+# Some CLI versions print notebook tracebacks yet exit zero. Only a completed cell prints the marker.
+run_cell() {
+  local stage=$1
+  shift
+  local marker="COLAB_CELL_${stage}_OK"
+  local output
+  output=$(mktemp "$D/$stage-XXXXXX")
+  { cat; printf '\nprint("%s")\n' "$marker"; } |
+    "${cli[@]}" exec -s "$S" --timeout 900 --env "MODEL_PRECISION=${MODEL_PRECISION:-bf16}" "$@" |
+    tee "$output"
+  grep -Fxq "$marker" "$output" || { echo "Remote $stage did not complete." >&2; return 1; }
+}
 case "${1:-}" in
-  load) "${cli[@]}" exec -s "$S" --timeout 900 -f load_bf16.py ;;
+  load) run_cell load < load_bf16.py ;;
   serve)
     python3 - "$D/api-key" <<'PY'
 import os,secrets,sys
@@ -20,10 +32,10 @@ if not p.read_text().strip(): raise SystemExit('Empty API key.')
 PY
     key="/content/colab-bf16-$S.key"
     "${cli[@]}" upload -s "$S" "$D/api-key" "$key"
-    "${cli[@]}" exec -s "$S" --timeout 900 --env "COLAB_REMOTE_KEY_FILE=$key" --env "BF16_PORT=${BF16_PORT:-8090}" -f serve_bf16.py ;;
+    run_cell serve --env "COLAB_REMOTE_KEY_FILE=$key" --env "BF16_PORT=${BF16_PORT:-8090}" < serve_bf16.py ;;
   stop)
     key="/content/colab-bf16-$S.key"
-    "${cli[@]}" exec -s "$S" --timeout 900 --env "COLAB_REMOTE_KEY_FILE=$key" --env "BF16_PORT=${BF16_PORT:-8090}" <<'PYTHON'
+    run_cell stop --env "COLAB_REMOTE_KEY_FILE=$key" --env "BF16_PORT=${BF16_PORT:-8090}" <<'PYTHON'
 import os
 from pathlib import Path
 owner = (os.environ["COLAB_REMOTE_KEY_FILE"], os.environ.get("BF16_PORT", "8090"))

@@ -1,4 +1,4 @@
-"""Run with colab exec in the same kernel as load_bf16.py."""
+"""Run with colab exec in the same kernel as the model loader."""
 
 import hmac
 import os
@@ -38,10 +38,19 @@ def start_bf16_api(loaded_model, loaded_tokenizer):
     repo = "xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic"
     revision = "fbccdc6adf70a1981e8f40e91a8370e428e4f998"
     snapshot = Path(loaded_model.name_or_path)
-    if snapshot.name != revision or snapshot.parents[1].name != "models--" + repo.replace("/", "--"):
+    if len(snapshot.parents) < 2 or snapshot.name != revision or snapshot.parents[1].name != "models--" + repo.replace("/", "--"):
         raise RuntimeError("Run load_bf16.py for the pinned checkpoint first.")
-    if any(p.dtype != torch.bfloat16 or p.device.type != "cuda" for p in loaded_model.parameters()):
-        raise RuntimeError("The loaded model must use the original BF16 weights on the GPU.")
+    if "colab_smoke_model_id" in globals() and colab_smoke_model_id != id(loaded_model):
+        raise RuntimeError("The loader did not finish its smoke tests for this model. Inspect the load output.")
+    precision = os.environ.get("MODEL_PRECISION", "bf16")
+    if "check_loaded_precision" in globals():
+        check_loaded_precision(loaded_model, precision)
+    else:
+        # A BF16 notebook loaded before this version already holds the model and tokenizer.
+        parameters = list(loaded_model.parameters())
+        if (precision != "bf16" or sum(p.numel() for p in parameters) != 9_409_813_744
+                or any(p.dtype != torch.bfloat16 or p.device != torch.device("cuda:0") for p in parameters)):
+            raise RuntimeError("Run the loader for the requested precision before starting the API.")
 
     # Full Claude Code prompts include tool schemas. Bound prefill activations on the 22 GiB L4.
     loaded_model.generation_config.prefill_chunk_size = 512
@@ -138,7 +147,7 @@ def start_bf16_api(loaded_model, loaded_tokenizer):
 
 
 if "bf16_api_thread" in globals() and bf16_api_thread.is_alive():
-    raise RuntimeError("This kernel already has a running BF16 API. Reuse its key and port.")
+    raise RuntimeError("This kernel already has a running API. Reuse its key and port.")
 bf16_api_server, bf16_api_thread = start_bf16_api(model, tokenizer)
 bf16_api_owner = (os.environ["COLAB_REMOTE_KEY_FILE"], os.environ.get("BF16_PORT", "8090"))
-print("BF16 API ready on the Colab loopback interface.")
+print("API ready on the Colab loopback interface. Precision:", os.environ.get("MODEL_PRECISION", "bf16"))

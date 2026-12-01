@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Run the tunnel and Messages adapter for one explicitly selected runtime.
 set -euo pipefail
+# Loopback traffic must stay local even when the host normally uses an HTTP proxy.
+export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}${no_proxy:+,$no_proxy}"
+export no_proxy="$NO_PROXY"
 umask 077
 : "${D:?Set D to the absolute private task directory}"
 : "${S:?Set S to the approved session alias}"
@@ -62,6 +65,20 @@ done
 export LITELLM_LOCAL_MODEL_COST_MAP=True
 "$litellm" --config "$PWD/gateway.yaml" --host 127.0.0.1 --port "$ANTHROPIC_PORT" &
 gateway_pid=$!
+ready=0
+for ((i=0; i<60; i++)); do
+    if ! kill -0 "$tunnel_pid" 2>/dev/null || ! kill -0 "$gateway_pid" 2>/dev/null; then
+        echo 'Tunnel or gateway exited during startup.' >&2
+        exit 1
+    fi
+    if printf 'Authorization: Bearer %s\n' "$COLAB_MODEL_KEY" | curl --noproxy '*' --max-time 3 -fs -H @- "http://127.0.0.1:$ANTHROPIC_PORT/v1/models" >/dev/null; then
+        ready=1
+        break
+    fi
+    sleep 1
+done
+((ready)) || { echo 'Messages gateway did not become ready.' >&2; exit 1; }
+echo "Both local listeners are ready. Run verify.py in a second terminal."
 while kill -0 "$tunnel_pid" 2>/dev/null && kill -0 "$gateway_pid" 2>/dev/null; do sleep 2; done
 echo 'Tunnel or gateway exited. Check the log before reconnecting.' >&2
 exit 1
