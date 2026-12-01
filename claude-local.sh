@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${D:?Set D to the private task directory containing api-key}"
+export ANTHROPIC_BASE_URL="http://127.0.0.1:${ANTHROPIC_PORT:-18101}"
+export ANTHROPIC_AUTH_TOKEN
+ANTHROPIC_AUTH_TOKEN="$(cat "$D/api-key")"
+export ANTHROPIC_MODEL=xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_MODEL" ANTHROPIC_DEFAULT_SONNET_MODEL="$ANTHROPIC_MODEL"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$ANTHROPIC_MODEL" CLAUDE_CODE_SUBAGENT_MODEL="$ANTHROPIC_MODEL"
+unset ANTHROPIC_API_KEY
+exec claude --model "$ANTHROPIC_MODEL" "$@"
