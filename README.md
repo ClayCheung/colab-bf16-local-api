@@ -1,11 +1,15 @@
-# 用 Colab L4 跑 9B BF16，并在本机调用 API
+# 用 Colab L4 跑 9B BF16，同时提供 OpenAI 和 Anthropic 兼容 API
 
 把 [xtools-at 的 Heretic 9B 检查点](https://huggingface.co/xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic/tree/fbccdc6adf70a1981e8f40e91a8370e428e4f998) 加载到 Colab GPU，通过仅监听本机的 SSH 转发给 Codex CLI 和 Claude Code。模型推理和请求内容在 Google Colab 虚拟机上处理。本仓库是针对文本交互的部署示例，模型权重从 Hugging Face 获取，适用模型卡所列许可证。
 
-| 本地入口 | 协议及用途 |
-| --- | --- |
-| `http://127.0.0.1:18100/v1` | OpenAI Chat Completions、Responses（Codex CLI）、列模型与 Responses 输入计数 |
-| `http://127.0.0.1:18101` | Anthropic Messages，供 Claude Code 和支持自定义网关的 Agent SDK 使用 |
+## 必须同时支持的两个接口
+
+**每次部署必须同时提供 OpenAI 兼容接口和 Anthropic 兼容接口。** 两个本地地址共用同一台 L4 上的同一份 BF16 模型。交付时应提供两个 Base URL、模型 ID 和密钥文件位置。两个接口均通过 `python3 verify.py` 验收后，部署才算完成。
+
+| 必须支持的协议 | 默认 Base URL | 支持的端点 | 使用方式 |
+| --- | --- | --- | --- |
+| OpenAI 兼容 | `http://127.0.0.1:18100/v1` | `GET /v1/models`、`POST /v1/chat/completions`、`POST /v1/responses`、`POST /v1/responses/input_tokens` | Codex CLI 使用 Responses。普通程序可用 Chat Completions。鉴权使用 `Authorization: Bearer <key>`。 |
+| Anthropic 兼容 | `http://127.0.0.1:18101` | `POST /v1/messages` | Claude Code 或 Agent SDK 使用 Messages。原生 HTTP 请求可使用 `x-api-key: <key>` 和 `anthropic-version: 2023-06-01`。 |
 
 ## 先准备
 
@@ -63,13 +67,23 @@ colab --config "$D/sessions.json" status -s "$S"
 
 ## 在本机使用
 
-在新的终端进入同一代码目录，重新导出相同 D、S 和自定义端口，先运行 `python3 verify.py`。验收包括无密钥返回 401、模型 ID、两个流式接口的结束事件和带 Codex 元数据的 Responses 短答。
+在新的终端进入同一代码目录，重新导出相同 D、S 和自定义端口，运行 `python3 verify.py`。验收脚本向两个入口分别发送请求，并检查以下结果。
+
+- **OpenAI**：无密钥访问模型列表返回 401，有密钥时列表包含目标模型。Chat Completions 流返回正文，以 `finish_reason: "stop"` 和 `[DONE]` 结束。Responses 能处理带 Codex 元数据的短问答。
+- **Anthropic**：Messages 流返回正文，以 `stop_reason: "end_turn"` 和 `message_stop` 事件结束。
 
 ```bash
-# 普通 HTTP 请求，密钥通过 stdin 传给 curl
+# OpenAI 兼容接口，密钥通过 stdin 传给 curl
 printf 'Authorization: Bearer %s\n' "$(cat "$D/api-key")" |
   curl --noproxy '*' -fsS -H @- -H 'Content-Type: application/json' \
-  http://127.0.0.1:18100/v1/chat/completions \
+  "http://127.0.0.1:${OPENAI_PORT:-18100}/v1/chat/completions" \
+  -d '{"model":"xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic","messages":[{"role":"user","content":"只回答城市名：中国的首都是哪里？"}],"max_tokens":32}'
+
+# Anthropic 兼容接口，同一个模型和密钥，使用 Messages 格式
+printf 'x-api-key: %s\n' "$(cat "$D/api-key")" |
+  curl --noproxy '*' -fsS -H @- -H 'anthropic-version: 2023-06-01' \
+  -H 'Content-Type: application/json' \
+  "http://127.0.0.1:${ANTHROPIC_PORT:-18101}/v1/messages" \
   -d '{"model":"xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic","messages":[{"role":"user","content":"只回答城市名：中国的首都是哪里？"}],"max_tokens":32}'
 
 # Codex CLI，独立的轻量设置，仅本次调用生效

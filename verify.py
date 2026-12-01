@@ -11,9 +11,13 @@ client = build_opener(ProxyHandler({}))
 oai = "http://127.0.0.1:" + os.environ.get("OPENAI_PORT", "18100") + "/v1"
 ant = "http://127.0.0.1:" + os.environ.get("ANTHROPIC_PORT", "18101") + "/v1"
 
-def call(url, body=None, auth=True):
-    headers = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
-    if auth:
+def call(url, body=None, auth=True, protocol="openai"):
+    headers = {"Content-Type": "application/json"}
+    if protocol == "anthropic":
+        headers["anthropic-version"] = "2023-06-01"
+        if auth:
+            headers["x-api-key"] = key
+    elif auth:
         headers["Authorization"] = "Bearer " + key
     req = Request(url, headers=headers, data=json.dumps(body).encode() if body is not None else None)
     return client.open(req, timeout=90)
@@ -22,12 +26,12 @@ def check_messages(url, body, protocol):
     parts = []
     ended = False
     reason = None
-    with call(url, {**body, "stream": True}) as response:
+    with call(url, {**body, "stream": True}, protocol=protocol) as response:
         for line in response:
             if not line.startswith(b"data:"):
                 continue
             data = line[5:].strip()
-            if data == b"[DONE]":
+            if protocol == "openai" and data == b"[DONE]":
                 ended = True
                 break
             event = json.loads(data)
