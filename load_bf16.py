@@ -9,7 +9,7 @@ def check_gpu(precision, native_bf16, capability, free_gib):
     if precision not in minimum_gib:
         raise ValueError("Set MODEL_PRECISION to bf16, int8 or int4.")
     if precision == "bf16" and not native_bf16:
-        raise RuntimeError("Native BF16 is unavailable. Use ./remote.sh load with auto to select pre-quantized weights on T4.")
+        raise RuntimeError("Native BF16 is unavailable. Choose a GGUF profile and run ./remote.sh load on T4.")
     if precision in ("int4", "int8") and capability == (7, 5):
         raise RuntimeError("Use ./remote.sh load to fetch pre-quantized GGUF on T4.")
     if precision != "bf16" and capability < (7, 5):

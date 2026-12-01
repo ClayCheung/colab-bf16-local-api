@@ -30,17 +30,17 @@ colab sessions
 
 ## 按显存选精度
 
-默认让脚本读取实际 GPU，再选择要下载的权重。T4 16 GB 直接下载 5.78 GB 的 Q4_K_M 文本文件，用 llama.cpp 提供接口。L4 24 GB 在原生支持 BF16 且至少空余 20 GiB 时使用原始 BF16；本次记录的 L4 可用 22.03 GiB，模型参数占用 17.53 GiB。已获准的 A100、H100、G4 在满足 BF16 和空余显存条件时也走原始精度路径。
+T4（16 GB）有四个 GGUF 量化档可选。Agent 先检查实际空闲显存，把能放下的档位和文件大小告诉机主。机主已经指定就直接使用。尚未指定就等机主选择，再下载对应文件并用 llama.cpp 启动。L4（24 GB）原生支持 BF16，至少空余 20 GiB 时可使用原始精度。本次记录的 L4 可用 22.03 GiB，模型参数占用 17.53 GiB。已获准的 A100、H100、G4 在满足 BF16 和空余显存条件时也走原始精度路径。
 
 | 版本 | 权重下载量 | 适用场景 |
 | --- | ---: | --- |
-| GGUF Q4_K_M | 5.78 GB | T4 默认，给上下文和推理缓存留出余量 |
+| GGUF Q4_K_M | 5.78 GB | 四档中文件最小，能给上下文和推理缓存留出更多显存 |
 | GGUF Q5_K_M | 6.64 GB | 想在文件大小和权重精度间折中时指定 |
 | GGUF Q6_K | 7.56 GB | 有更多显存余量时指定 |
 | GGUF Q8_0 | 9.79 GB | 四种量化中文件最大，长输入要实测 |
 | 原始 BF16 Safetensors | 19.31 GB | L4 实测。A100、H100、G4 按显存估算也能容纳 |
 
-GGUF 数字只计所选文本文件，BF16 是固定修订中五个权重文件的大小之和，均以十进制 GB 表示。磁盘要容纳下载文件，显存还要为推理和上下文预留空间。T4 路径只取一个预量化 GGUF 文件，BF16 路径下载原始 Safetensors。自动模式在 BF16 空间不足时会检查 Q4_K_M 的余量，连 Q4_K_M 也放不下就停止并报告。实测记录和硬件估算分别标在上表。[固定 GGUF 文件清单](https://huggingface.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF/tree/a713868aa6cd2df2225dee8f77d1b8b07414d742) · [原始权重](https://huggingface.co/xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic/tree/fbccdc6adf70a1981e8f40e91a8370e428e4f998)
+GGUF 数字只计所选文本文件，BF16 是固定修订中五个权重文件的大小之和，均以十进制 GB 表示。磁盘要容纳下载文件，显存还要为推理和上下文预留空间。T4 路径只取一个预量化 GGUF 文件，BF16 路径下载原始 Safetensors。T4 预检按「所选文件大小（GiB）加 3 GiB」估算显存需求。若选定的档位超出当前预算，脚本会停止，Agent 应报告原因并让机主重新选择。实测记录和硬件估算分别标在上表。[固定 GGUF 文件清单](https://huggingface.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF/tree/a713868aa6cd2df2225dee8f77d1b8b07414d742) · [原始权重](https://huggingface.co/xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic/tree/fbccdc6adf70a1981e8f40e91a8370e428e4f998)
 
 ## 复用或新建
 
@@ -81,11 +81,11 @@ python3 vm.py new --gpu L4
 colab --config "$D/sessions.json" status -s "$S"
 colab --config "$D/sessions.json" exec -s "$S" --timeout 900 <<'PYGPU'
 import torch
-print(torch.cuda.get_device_name(0))
+print(torch.cuda.get_device_name(0), f"空闲显存 {torch.cuda.mem_get_info(0)[0] / 2**30:.2f} GiB")
 PYGPU
 ```
 
-第一条应显示任务会话、endpoint 和所选 GPU，第二条会连接远端 Python 内核，并打印实际卡名。核对成功后直接进入「加载模型并启动 API」。选卡、连接和后续请求都在 CLI 中完成。
+第一条应显示任务会话、endpoint 和所选 GPU，第二条会连接远端 Python 内核，并打印实际卡名和空闲显存。核对成功后直接进入「加载模型并启动 API」。选卡、连接和后续请求都在 CLI 中完成。
 
 ### 复用已有运行时
 
@@ -103,16 +103,22 @@ colab --config "$D/sessions.json" status -s "$S"
 
 ## 加载模型并启动 API
 
-在已绑定会话的仓库目录运行下列命令。常规部署用 `auto`，脚本在下载模型前读取 GPU。机主明确指定 BF16 时尊重该要求，卡型或显存不满足就报告原因。需要特定量化才设置相应格式，并在加载与启动时使用相同设置。
+在已绑定会话的仓库目录先确定精度。使用 L4 等 GPU 跑原始权重时，设置 `export MODEL_PRECISION=bf16`。机主明确要求 BF16 时，显存不足就报告原因。
+
+使用 T4 时，在 `Q4_K_M`、`Q5_K_M`、`Q6_K` 和 `Q8_0` 中选一档。Agent 将机主选定的完整档名赋给 `MODEL_PRECISION` 并导出。亲自在 Bash 里操作，也可以输入：
 
 ```bash
-export MODEL_PRECISION=auto
-./remote.sh load
-./remote.sh serve
-./local.sh
+read -r -p '请输入选定的 GGUF 档名：' MODEL_PRECISION
+export MODEL_PRECISION
 ```
 
-T4 自动选择 `Q4_K_M`。希望改用其他 GGUF 版本时，可将 `MODEL_PRECISION` 设为 `Q5_K_M`、`Q6_K` 或 `Q8_0`。BF16 路径使用 Transformers 检查已加载参数的精度和设备。GGUF 路径校验所选文件的 SHA256，默认单路请求、16,384 token 上下文，使用固定版本的 CUDA 版 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b12900)。脚本先探测发行版的 CUDA 程序，必要时在运行时使用 Git、CMake 和 nvcc 编译。首次编译较慢，可在原任务目录复用构建缓存。先用极短请求检查生成，再验收下文的两个接口和客户端。机主已有在线服务时，先复用它及其密钥；需要使用已经加载的 BF16 内核时，先核对模型修订和精度。
+如果 T4 上尚未选档，直接运行 `./remote.sh load`（未设置精度或使用 `auto`）会在下载前停止，并列出符合当前显存预算的档位。确认精度后再运行：
+
+```bash
+./remote.sh load && ./remote.sh serve && ./local.sh
+```
+
+BF16 路径使用 Transformers 检查已加载参数的精度和设备。GGUF 路径校验所选文件的 SHA256，默认单路请求、16,384 token 上下文，使用固定版本的 CUDA 版 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b12900)。脚本先探测发行版的 CUDA 程序，必要时在运行时使用 Git、CMake 和 nvcc 编译。首次编译较慢，可在原任务目录复用构建缓存。先用极短请求检查生成，再验收下文的两个接口和客户端。机主已有在线服务时，先复用它及其密钥；需要使用已经加载的 BF16 内核时，先核对模型修订和精度。
 
 `remote.sh load` 和 `remote.sh serve` 通过 `colab exec` 将仓库脚本送入已选内核，第二步还会创建密钥并上传到该会话。`local.sh` 使用官方 `colab ssh --proxy-mode` 作为 OpenSSH 的连接通道，并启动本地 LiteLLM 网关。等终端显示 `Both local listeners are ready` 后保持它运行，在第二个终端恢复任务环境并验收。Agent 可以保留这个进程并把进程号、日志路径交给机主。SSH 只转发回环地址，两个 API 均使用 D/api-key。脚本不创建公网入口。若端口已占用，先判断是否正是机主的服务；需要并行时挑选空闲的 OPENAI_PORT、ANTHROPIC_PORT，远端可在 serve 和 local 两步一致设置 BF16_PORT。同一运行时的 SSH 可能只能连接一次，出现 429 时复用现有转发或与机主协调。
 
