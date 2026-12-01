@@ -28,25 +28,17 @@ colab sessions
 
 ## 按显存选精度
 
-同一款 9B 模型，L4 24 GB 上已实测原始 BF16，约 94 亿个参数占 17.53 GiB。T4 16 GB 放不下完整 BF16 权重。下面按权重文件大小估算常见选择。长上下文、并发和推理缓存都会额外占用显存，下载文件看磁盘，加载运行看 GPU。
+默认让脚本读取实际 GPU，再选择要下载的权重。T4 16 GB 直接下载 5.78 GB 的 Q4_K_M 文本文件，用 llama.cpp 提供接口。L4 24 GB 在原生支持 BF16 且至少空余 20 GiB 时使用原始 BF16；本次记录的 L4 可用 22.03 GiB，模型参数占用 17.53 GiB。已获准的 A100、H100、G4 在满足 BF16 和空余显存条件时也走原始精度路径。
 
-| 格式 | 选定发布版本的下载量 | 怎么选 |
+| 版本 | 权重下载量 | 适用场景 |
 | --- | ---: | --- |
-| GGUF Q4_K_M | 5.78 GB | T4 上优先预留较多空间给上下文 |
-| GGUF Q5_K_M | 6.64 GB | T4 的折中选项 |
-| GGUF Q6_K | 7.56 GB | T4 可估选，给权重分配更多空间 |
-| GGUF Q8_0 | 9.79 GB | T4 可估选，先按自己的上下文检查余量 |
-| 原始 BF16 Safetensors | 19.31 GB | L4 可直接使用；A100、H100、G4 按显存估算也能容纳 |
+| GGUF Q4_K_M | 5.78 GB | T4 默认，给上下文和推理缓存留出余量 |
+| GGUF Q5_K_M | 6.64 GB | 想在文件大小和权重精度间折中时指定 |
+| GGUF Q6_K | 7.56 GB | 有更多显存余量时指定 |
+| GGUF Q8_0 | 9.79 GB | 四种量化中文件最大，长输入要实测 |
+| 原始 BF16 Safetensors | 19.31 GB | L4 实测。A100、H100、G4 按显存估算也能容纳 |
 
-GGUF 数字是同一转换者发布的**文本权重文件**，不含独立的视觉投影文件；BF16 是官方检查点五个文件的下载总量（包含 MTP 分片）。仓库部署脚本使用 Transformers，`bf16` 直接加载原始权重，`int4` / `int8` 使用 bitsandbytes 加载时量化，同样需要下载原始文件。若选择表中具体的 GGUF 文件，应配合支持该模型的 llama.cpp 类后端；本文双接口脚本使用的是前述 Transformers 路径。T4 与高端卡的选型属于容量估算。[GGUF 文件清单](https://huggingface.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF/tree/a713868aa6cd2df2225dee8f77d1b8b07414d742) · [原始检查点](https://huggingface.co/xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic/tree/fbccdc6adf70a1981e8f40e91a8370e428e4f998)
-
-如果想下载表中某个 GGUF 文本文件，在有磁盘空间的目标机器上执行下例，把文件名末尾换成对应的量化名即可。下文的 Transformers 部署会自动取得原始权重，可直接跳过这条命令。
-
-```bash
-uvx --from huggingface_hub hf download mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF \
-  DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q5_K_M.gguf \
-  --revision a713868aa6cd2df2225dee8f77d1b8b07414d742 --local-dir ./weights
-```
+GGUF 数字只计所选文本文件，BF16 是固定修订中五个权重文件的大小之和，均以十进制 GB 表示。磁盘要容纳下载文件，显存还要为推理和上下文预留空间。T4 路径只取一个预量化 GGUF 文件，BF16 路径下载原始 Safetensors。自动模式在 BF16 空间不足时会检查 Q4_K_M 的余量，连 Q4_K_M 也放不下就停止并报告。实测记录和硬件估算分别标在上表。[固定 GGUF 文件清单](https://huggingface.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF/tree/a713868aa6cd2df2225dee8f77d1b8b07414d742) · [原始权重](https://huggingface.co/xtools-at/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic/tree/fbccdc6adf70a1981e8f40e91a8370e428e4f998)
 
 ## 复用或新建
 
@@ -83,16 +75,16 @@ python3 vm.py new --gpu L4
 
 ## 加载模型并启动 API
 
-在同一个 shell 选择精度。L4、A100、H100、G4 默认使用 `bf16`。T4 需要机主同意量化，可选 `int4` 或 `int8`。云端预留至少 25 GB 可用磁盘。模型始终来自相同的源检查点。
+在已绑定会话的仓库目录运行下列命令。常规部署用 `auto`，脚本在下载模型前读取 GPU。机主明确指定 BF16 时尊重该要求，卡型或显存不满足就报告原因。需要特定量化才设置相应格式，并在加载与启动时使用相同设置。
 
 ```bash
-export MODEL_PRECISION=bf16    # T4 选择 int4 或 int8
+export MODEL_PRECISION=auto
 ./remote.sh load
 ./remote.sh serve
 ./local.sh
 ```
 
-第一步安装固定依赖，检查同一修订的原始张量与实际加载精度。BF16 核对原生支持及 CUDA 上的参数；INT4/INT8 核对量化层与设备。先生成一个 token，再用中文短问答验收。同一个 Jupyter 内核会保留 model 和 tokenizer。若机主已经加载相同修订并验证过，可跳过 load 复用；serve 会再次检查修订、设备与精度。不要为换依赖重启他人内核。若要保存为笔记本，可把 load_bf16.py 的代码放入自己的 .ipynb，或用 colab log 导出执行记录。
+T4 自动选择 `Q4_K_M`。希望改用其他 GGUF 版本时，可将 `MODEL_PRECISION` 设为 `Q5_K_M`、`Q6_K` 或 `Q8_0`。BF16 路径使用 Transformers 检查已加载参数的精度和设备。GGUF 路径校验所选文件的 SHA256，默认单路请求、16,384 token 上下文，使用固定版本的 CUDA 版 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b12900)。脚本先探测发行版的 CUDA 程序，必要时在运行时使用 Git、CMake 和 nvcc 编译。首次编译较慢，可在原任务目录复用构建缓存。先用极短请求检查生成，再验收下文的两个接口和客户端。机主已有在线服务时，先复用它及其密钥；需要使用已经加载的 BF16 内核时，先核对模型修订和精度。
 
 第二步生成随机本地密钥并上传到专用路径。第三步以前台方式保持 SSH 和本地 LiteLLM 运行，另开终端做验收。Agent 可以保留这个进程并把进程号、日志路径交给机主。SSH 只转发回环地址，两个 API 均使用 D/api-key。脚本不创建公网入口。若端口已占用，先判断是否正是机主的服务；需要并行时挑选空闲的 OPENAI_PORT、ANTHROPIC_PORT，远端可在 serve 和 local 两步一致设置 BF16_PORT。同一运行时的 SSH 可能只能连接一次，出现 429 时复用现有转发或与机主协调。
 

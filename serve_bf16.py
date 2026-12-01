@@ -146,7 +146,8 @@ def start_bf16_api(loaded_model, loaded_tokenizer):
     raise RuntimeError("The inference server did not start.")
 
 
-if "bf16_api_thread" in globals() and bf16_api_thread.is_alive():
+if (("bf16_api_thread" in globals() and bf16_api_thread.is_alive())
+        or (globals().get("gguf_process") is not None and gguf_process.poll() is None)):
     raise RuntimeError("This kernel already has a running API. Reuse its key and port.")
 bf16_api_server, bf16_api_thread = start_bf16_api(model, tokenizer)
 bf16_api_owner = (os.environ["COLAB_REMOTE_KEY_FILE"], os.environ.get("BF16_PORT", "8090"))
